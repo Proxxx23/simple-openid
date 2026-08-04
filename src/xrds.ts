@@ -1,5 +1,6 @@
 import { get } from './http';
 import { Provider } from './index';
+import { AxiosHeaders } from 'axios';
 
 type ParsedService = {
   priority: number,
@@ -88,16 +89,41 @@ export const resolveXri = async (xriUrl: string): Promise<Provider[] | undefined
     throw new Error(`Could not resolve XRI from URL: ${xriUrl}`);
   }
 
-  const contentType = headers?.['content-type'];
+  const rawContentType = headers?.['content-type'];
+  const contentType = normalizeHeaderValue(rawContentType);
   if (!contentType) {
     throw new Error(`Could not resolve XRI from URL: ${xriUrl} due to missing content-type header.`);
   }
 
-  if (!contentType.includes('application/xrds+xml')) {
+  if (!contentType.toLowerCase().includes('application/xrds+xml')) {
     throw new Error(
-      `Could not resolve XRI: ${xriUrl} due to invalid content-type header. Content type: ${contentType}. Expected: application/xrds+xml.`
+        `Could not resolve XRI: ${xriUrl} due to invalid content-type header. Content type: ${contentType}. Expected: application/xrds+xml.`
     );
   }
 
   return await retrieveProvidersFromXrds(data);
+};
+
+const normalizeHeaderValue = (value: unknown): string => {
+  if (value == null) {
+    return '';
+  }
+
+  if (typeof value === 'string') {
+    return value;
+  }
+
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+
+  if (Array.isArray(value)) {
+    return value.join(';');
+  }
+
+  if (value instanceof AxiosHeaders) {
+    return value.toString();
+  }
+
+  return String(value);
 };
