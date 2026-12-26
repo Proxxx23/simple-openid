@@ -15,3 +15,13 @@ export const get = async (url: string) => {
 
     return await axios.get<string>(url, config);
 };
+
+export const post = async (url: string, body: URLSearchParams) => {
+    const config: AxiosRequestConfig = {
+        maxRedirects: 0,
+        timeout: DefaultRequestTimeout,
+        transformResponse: a => a
+    };
+
+    return await axios.post<string>(url, body, config);
+};

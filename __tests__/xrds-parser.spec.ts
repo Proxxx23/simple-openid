@@ -81,4 +81,25 @@ describe('XRDS parser', () => {
       ]
     );
   });
+
+  it('Parses tags and values split across lines', () => {
+    const xrds = '<Service\npriority="5">\n<Type>\nhttp://specs.openid.net/auth/2.0/server\n</Type>\n<URI\npriority="1">\nhttps://example.com/login\n</URI>\n</Service>';
+
+    expect(parseXrdsData(xrds)).toStrictEqual([
+      { priority: 5, type: 'http://specs.openid.net/auth/2.0/server', uri: 'https://example.com/login' },
+    ]);
+  });
+
+  it.each([
+    ['Service', '<Service' + '\t'.repeat(3000) + '>'.repeat(3000)],
+    ['Type', '<Service><Type' + '\t'.repeat(3000) + '>'.repeat(3000) + '"x</Service>'],
+    ['URI', '<Service><Type>a</Type><URI' + '\t'.repeat(3000) + '>'.repeat(3000) + '"x</Service>'],
+    ['unclosed Service', '<Service>'.repeat(20000)],
+    ['unclosed Type', '<Service>' + '<Type>'.repeat(20000) + '</Service>'],
+  ])('Does not block on a hostile document (%s)', (_name, xrds) => {
+    const start = performance.now();
+
+    expect(parseXrdsData(xrds)).toStrictEqual([]);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
 });

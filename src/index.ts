@@ -1,7 +1,13 @@
 import { discover } from './discover';
+import { post } from './http';
 import type { OpenId, ProviderResponse } from './openid';
 
 const FIVE_MINUTES_IN_MS = 300000; // milliseconds
+const STEAM_LOGIN_URL = 'https://steamcommunity.com/openid/login';
+const STEAM_CLAIMED_ID = /^https:\/\/steamcommunity\.com\/openid\/id\/\d+$/;
+
+// OpenID 2.0, section 10.1. A valid signature proves nothing about fields it does not cover.
+const REQUIRED_SIGNED_FIELDS = ['op_endpoint', 'claimed_id', 'identity', 'return_to', 'response_nonce', 'assoc_handle'];
 
 export type Provider = {
     endpoint?: string;
@@ -25,6 +31,7 @@ export class SteamOpenIdClient implements OpenId {
 
     async validateResponse(responseUrl: string, returnUrl: string) {
         const assertionUrl = new URL(responseUrl.trim());
+        this.checkParamsAreUnique(assertionUrl.searchParams);
         const params = Object.fromEntries(assertionUrl.searchParams.entries());
 
         this.checkReturnUrlsAreValid(assertionUrl, returnUrl);
@@ -32,7 +39,7 @@ export class SteamOpenIdClient implements OpenId {
         await this.checkParams(params);
         await this.checkNonce(params);
 
-        return await this.verifyDiscoveredInformation(params);
+        return await this.verifyAssertion(params);
     }
 
     private chooseProvider = async (providers: Provider[], returnUrl: string): Promise<string> => {
@@ -64,6 +71,15 @@ export class SteamOpenIdClient implements OpenId {
         }
 
         return await this.buildUrl(provider.endpoint, params);
+    }
+
+    // Otherwise we could check one value and have Steam confirm the signature of another
+    private checkParamsAreUnique(params: URLSearchParams): void {
+        for (const key of params.keys()) {
+            if (key.startsWith('openid.') && params.getAll(key).length > 1) {
+                throw new Error(`Duplicated OpenID parameter: ${key}`);
+            }
+        }
     }
 
     private checkReturnUrlsAreValid(openIdReturnUrl: URL, clientReturnUrl: string): void {
@@ -105,10 +121,6 @@ export class SteamOpenIdClient implements OpenId {
     }
 
     private async checkNonce(params: Record<string, string>): Promise<void> {
-        if ('openid.ns' in params && !params['openid.ns']?.includes('2.0')) {
-            return; // Open ID 1.1 but not an Open ID 2.0 compatibility mode (ns with 2.0 indicates compatibility mode)
-        }
-
         const nonce = params['openid.response_nonce'];
         if (!nonce) {
             throw new Error(`Missing response nonce. Request params: ${JSON.stringify(params)}`);
@@ -161,15 +173,7 @@ export class SteamOpenIdClient implements OpenId {
         }
     }
 
-    private getCanonicalClaimedIdentifier(claimedIdentifier: string) {
-        const index = claimedIdentifier.indexOf('#');
-
-        return index !== -1
-            ? claimedIdentifier.slice(0, Math.max(0, index))
-            : claimedIdentifier;
-    }
-
-    private async verifyDiscoveredInformation(params: Record<string, string>): Promise<ProviderResponse> {
+    private async verifyAssertion(params: Record<string, string>): Promise<ProviderResponse> {
         const claimedIdentifier = params['openid.claimed_id'];
         if (!claimedIdentifier) {
             throw new Error(
@@ -177,22 +181,47 @@ export class SteamOpenIdClient implements OpenId {
             );
         }
 
-        const canonicalClaimedIdentifier = this.getCanonicalClaimedIdentifier(claimedIdentifier);
-        const providers = await discover(canonicalClaimedIdentifier);
-        if (!providers || providers.length === 0) {
-            throw new Error(
-                `No OpenID provider was discovered for the asserted claimed identifier. Claimed identifier: ${canonicalClaimedIdentifier}. Params: ${JSON.stringify(params)}`
-            );
-        }
-
         if (!params['openid.signed'] || !params['openid.sig']) {
             throw new Error('No signature in response.');
         }
 
+        if (params['openid.mode'] !== 'id_res') {
+            throw new Error('Unexpected openid.mode.');
+        }
+
+        if (params['openid.op_endpoint'] !== STEAM_LOGIN_URL) {
+            throw new Error('Response does not come from Steam.');
+        }
+
+        if (!STEAM_CLAIMED_ID.test(claimedIdentifier)) {
+            throw new Error('Claimed identifier is not a Steam ID.');
+        }
+
+        const signedFields = params['openid.signed'].split(',');
+        for (const field of REQUIRED_SIGNED_FIELDS) {
+            if (!signedFields.includes(field)) {
+                throw new Error(`Response does not sign required field: ${field}`);
+            }
+        }
+
+        await this.confirmSignature(params);
+
         return {
             authenticated: true,
-            claimedIdentifier: params['openid.claimed_id']
+            claimedIdentifier
         };
+    }
+
+    // OpenID 2.0, section 11.4.2: only the provider can tell whether it signed the response
+    private async confirmSignature(params: Record<string, string>): Promise<void> {
+        const openIdParams = Object.entries(params).filter(([key]) => key.startsWith('openid.'));
+        const body = new URLSearchParams(openIdParams);
+        body.set('openid.mode', 'check_authentication');
+
+        const { data } = await post(STEAM_LOGIN_URL, body);
+        if (!data.split('\n').includes('is_valid:true')) {
+            throw new Error('Steam did not confirm the response signature.');
+        }
     }
 
     private async buildUrl(theUrl: string, params: Record<string, string>): Promise<string> {

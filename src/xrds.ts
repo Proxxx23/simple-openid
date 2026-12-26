@@ -11,32 +11,37 @@ type Service = Partial<{
   uri: string,
 }> & ParsedService;
 
+// These run on documents from remote servers. Excluding "<" and ">" keeps them linear:
+// wildcards here let a few kilobytes block the event loop for seconds.
+const SERVICE_TAG = /<Service(\s[^<>]*)?>/;
+const TYPE_ELEMENT = /<Type(?:\s[^<>]*)?>([^<]*)<\/Type\s*>/g;
+const URI_ELEMENT = /<URI(?:\s[^<>]*)?>([^<]*)<\/URI\s*>/;
+
 export const parseXrdsData = (rawData: string): Service[] => {
-  const data = rawData.replaceAll(/[\n\r]/g, '');
   const services: Service[] = [];
-  const serviceMatches = data.match(/<Service\s*(priority="\d+")?.*?>(.*?)<\/Service>/g);
 
-  if (!serviceMatches) {
-    return services;
-  }
+  // The last chunk is what follows the last closing tag
+  for (const chunk of rawData.split('</Service>').slice(0, -1)) {
+    const serviceTag = SERVICE_TAG.exec(chunk);
+    if (!serviceTag) {
+      continue;
+    }
 
-  for (const service of serviceMatches) {
+    const service = chunk.slice(serviceTag.index + serviceTag[0].length);
     const svcs: Service[] = [];
 
-    const priorityMatch = /<Service.*?priority="(.*?)".*?>/g.exec(service);
+    const priorityMatch = /\spriority="([^"]*)"/.exec(serviceTag[1] ?? '');
     let priority = 0;
     if (priorityMatch) {
       const parsed = parseInt(priorityMatch[1], 10);
       priority = Number.isNaN(parsed) ? 0 : parsed;
     }
 
-    let typeMatch: RegExpExecArray | null = null;
-    const typeRegex = /<Type(\s+.*?)?>(.*?)<\/Type\s*?>/g;
-    while (typeMatch = typeRegex.exec(service)) {
+    for (const typeMatch of service.matchAll(TYPE_ELEMENT)) {
       svcs.push(
         {
           priority: priority,
-          type: typeMatch[2]
+          type: typeMatch[1].trim()
         }
       );
     }
@@ -45,13 +50,13 @@ export const parseXrdsData = (rawData: string): Service[] => {
       continue;
     }
 
-    const uriMatch = /<URI(\s+.*?)?>(.*?)<\/URI\s*?>/g.exec(service);
+    const uriMatch = URI_ELEMENT.exec(service);
     if (!uriMatch) {
       continue;
     }
 
     for (const srv of svcs) {
-      srv.uri = uriMatch[2];
+      srv.uri = uriMatch[1].trim();
     }
 
     services.push(...svcs);
